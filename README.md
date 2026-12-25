@@ -55,5 +55,5 @@ A real-time chat application built with the MERN stack, Socket.IO and Redis. It 
 
 - Node.js 22.12 or later
 - MongoDB connection string
-- Redis 7 or later (local or Docker-based)
+- Redis 7 or later
 - npm
