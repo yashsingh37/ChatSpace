@@ -34,5 +34,6 @@ export function addReceipt(message, receipt) {
 
 export function preview(message) {
   return message?.content || (message?.attachment?.kind === "image" ? "Photo" :
-    message?.attachment?.kind === "video" ? "Video" : "Start chatting");
+    message?.attachment?.kind === "video" ? "Video" :
+    message?.attachment?.kind === "file" ? message.attachment.fileName || "Attachment" : "Start chatting");
 }

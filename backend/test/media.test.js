@@ -50,3 +50,32 @@ test("message-edit input is validated before database access", async () => {
 test("password hashes can be checked", async () => {
   assert.equal(await bcrypt.compare("test-password", await bcrypt.hash("test-password", 4)), true);
 });
+
+test("PDFs and arbitrary files retain their content as download-only attachments", async () => {
+  const pdf = Buffer.from("%PDF-1.4\nexample");
+  const result = await prepareMedia({ buffer: pdf, originalname: "report.pdf" });
+  assert.equal(result.metadata.kind, "file");
+  assert.equal(result.metadata.mimeType, "application/pdf");
+  assert.equal(result.metadata.fileName, "report.pdf");
+  assert.deepEqual(result.buffer, pdf);
+  const generic = await prepareMedia({ buffer: Buffer.from("a,b\n1,2"), originalname: "report.csv" });
+  assert.equal(generic.metadata.kind, "file");
+  assert.equal(generic.metadata.mimeType, "application/octet-stream");
+  assert.equal(generic.metadata.fileName, "report.csv");
+  const html = await prepareMedia({ buffer: Buffer.from("<script>alert(1)</script>"), originalname: "note.html" });
+  assert.equal(html.metadata.kind, "file");
+  assert.equal(html.metadata.mimeType, "application/octet-stream");
+});
+
+test("empty, oversized and incorrectly labeled PDF files are rejected", async () => {
+  await assert.rejects(prepareMedia({ buffer: Buffer.alloc(0), originalname: "empty.zip" }), { status: 400 });
+  await assert.rejects(prepareMedia({ buffer: Buffer.alloc(10 * 1024 * 1024 + 1), originalname: "large.bin" }), { status: 400 });
+  await assert.rejects(prepareMedia({ buffer: Buffer.from("not a pdf"), originalname: "fake.pdf" }), { status: 400 });
+});
+
+test("file names are reduced to safe download names", async () => {
+  const { safeFileName } = require("../services/media");
+  assert.equal(safeFileName("../../report.pdf"), "report.pdf");
+  assert.equal(safeFileName("..\\..\\report.docx"), "report.docx");
+  assert.equal(safeFileName('a"\r\n.txt'), "a___.txt");
+});

@@ -6,6 +6,8 @@ const { notifyContacts } = require("../services/rooms");
 
 const fields = "name username email avatar lastSeen";
 
+const unclaimedUsername = { $or: [{ username: { $exists: false } }, { username: null }, { username: "" }] };
+
 exports.updateUsername = async (req, res) => {
   const raw = req.body?.username;
   const username = typeof raw === "string" ? raw.trim().toLowerCase() : "";
@@ -13,9 +15,17 @@ exports.updateUsername = async (req, res) => {
     return res.status(400).json({ message: "Use 3–24 letters, numbers or underscores" });
   }
   try {
-    const user = await User.findByIdAndUpdate(req.user.userId, { $set: { username } },
-      { new: true, runValidators: true }).select(fields);
-    if (!user) return res.status(404).json({ message: "User not found" });
+    const user = await User.findOneAndUpdate(
+      { _id: req.user.userId, ...unclaimedUsername },
+      { $set: { username } },
+      { new: true, runValidators: true }
+    ).select(fields);
+    if (!user) {
+      if (!await User.exists({ _id: req.user.userId })) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      return res.status(409).json({ message: "Your username is permanent and cannot be changed" });
+    }
     notifyContacts(req.app.get("io"), user._id).catch(console.error);
     res.json(user);
   } catch (error) {

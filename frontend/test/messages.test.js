@@ -23,3 +23,7 @@ test("media-only messages have meaningful conversation previews", () => {
   assert.equal(preview({ content: "", attachment: { kind: "image" } }), "Photo");
   assert.equal(preview({ content: "", attachment: { kind: "video" } }), "Video");
 });
+
+test("document messages display their file name in conversation previews", () => {
+  assert.equal(preview({ content: "", attachment: { kind: "file", fileName: "report.pdf" } }), "report.pdf");
+});

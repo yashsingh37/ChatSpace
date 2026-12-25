@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ChevronDown, CircleAlert, MessageCircleMore, MessageSquarePlus, UsersRound, Pin, PinOff, Search, Paperclip, Send, Pencil, X, RefreshCw, Wifi, WifiOff, LoaderCircle } from "lucide-react";
 import { io } from "socket.io-client";
 import { api, API_URL } from "./api";
 import Avatar from "./Avatar";
 import Profile from "./Profile";
-import Attachment from "./Attachment";
+import Attachment, { FileIcon, formatFileSize } from "./Attachment";
+import Modal from "./Modal";
+import { MAX_PINS, filterConversations, timeLabel, dayLabel } from "./conversations";
 import { id, mergeMessages, addReceipt, preview } from "./messages";
 
 export default function Chat({ token, user, onLogout, onUserUpdate }) {
@@ -26,6 +29,16 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [chatQuery, setChatQuery] = useState("");
+  const [chatFilter, setChatFilter] = useState("all");
+  const [dialogMode, setDialogMode] = useState("");
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchPerformed, setSearchPerformed] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinNotice, setPinNotice] = useState("");
+  const pinBusyRef = useRef(false);
+  const searchSequence = useRef(0);
+
 
   const socketRef = useRef(null);
   const activeRef = useRef("");
@@ -46,6 +59,17 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
   const other = active?.participants.find((participant) => id(participant) !== userId);
   const otherPresence = presence[id(other)];
   const lastMessageId = currentMessages.at(-1)?._id;
+  const pinCount = conversations.filter((conversation) => conversation.isPinned).length;
+  const visibleConversations = filterConversations(conversations, userId, chatQuery, chatFilter);
+  const pinned = visibleConversations.filter((conversation) => conversation.isPinned);
+  const recent = visibleConversations.filter((conversation) => !conversation.isPinned);
+
+  useEffect(() => {
+    if (!pinNotice) return;
+    const timer = setTimeout(() => setPinNotice(""), 4500);
+    return () => clearTimeout(timer);
+  }, [pinNotice]);
+
 
   function title(conversation) {
     if (!conversation) return "";
@@ -141,8 +165,9 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
       setError("Finish or cancel the pending message first");
       return;
     }
-    leaveActive();
     const conversationId = id(conversation);
+    if (conversationId === activeRef.current) return;
+    leaveActive();
     activeRef.current = conversationId;
     membersRef.current = conversation.isGroup ? [] :
       conversation.participants.map(id).filter((memberId) => memberId !== userId);
@@ -276,12 +301,66 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
     };
   }, [token, userId, onLogout]);
 
+  function openPeople(mode) {
+    ++searchSequence.current;
+    setDialogMode(mode);
+    setSearch("");
+    setUsers([]);
+    setMembers([]);
+    setGroupName("");
+    setSearchPerformed(false);
+    setSearchLoading(false);
+    setError("");
+  }
+
+  function closePeople() {
+    ++searchSequence.current;
+    setDialogMode("");
+    setSearchLoading(false);
+  }
+
   async function searchUsers(e) {
     e.preventDefault();
+    if (!search.trim()) return;
+    const sequence = ++searchSequence.current;
+    setSearchLoading(true);
+    setError("");
     try {
       const result = await api("/users/search?search=" + encodeURIComponent(search), {}, token);
-      setUsers((result.users || result).filter((item) => id(item) !== userId));
-    } catch (error) { showError(error); }
+      if (sequence === searchSequence.current) {
+        setUsers((result.users || result).filter((item) => id(item) !== userId));
+        setSearchPerformed(true);
+      }
+    } catch (error) { if (sequence === searchSequence.current) showError(error); }
+    finally { if (sequence === searchSequence.current) setSearchLoading(false); }
+  }
+
+  async function togglePin(conversation) {
+    if (!conversation || pinBusyRef.current) return;
+    const next = !conversation.isPinned;
+    if (next && pinCount >= MAX_PINS) {
+      setPinNotice("You can pin up to 3 chats or groups. Unpin one first.");
+      return;
+    }
+    pinBusyRef.current = true;
+    setPinBusy(true);
+    setPinNotice("");
+    try {
+      await api("/conversations/" + id(conversation) + "/pin", {
+        method: "PUT", body: JSON.stringify({ pinned: next }),
+      }, token);
+      await loadConversations();
+      setPinNotice(next ? "Conversation pinned" : "Conversation unpinned");
+    } catch (error) {
+      if (error.status === 401) onLogout();
+      else {
+        setPinNotice(error.message);
+        loadConversations().catch(showError);
+      }
+    } finally {
+      pinBusyRef.current = false;
+      setPinBusy(false);
+    }
   }
 
   async function openPrivate(receiverId) {
@@ -293,6 +372,7 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
       const conversation = result.conversation || result;
       const list = await loadConversations();
       selectConversation(list.find((item) => id(item) === id(conversation)) || conversation);
+      closePeople();
     } catch (error) { showError(error); }
   }
 
@@ -312,6 +392,7 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
       selectConversation(conversation);
       setGroupName("");
       setMembers([]);
+      closePeople();
     } catch (error) { showError(error); }
   }
 
@@ -350,7 +431,14 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
     const selected = e.target.files?.[0];
     if (!selected) return;
     if (selected.size > 10 * 1024 * 1024) {
-      setError("Media must be 10 MB or smaller");
+      setError("File must be 10 MB or smaller");
+      setFile(null);
+      e.target.value = "";
+      return;
+    }
+    if (!selected.size) {
+      setError("Choose a non-empty file");
+      setFile(null);
       e.target.value = "";
       return;
     }
@@ -386,6 +474,7 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
     setSending(true);
     setError("");
     socketRef.current.emit("typingStop", activeId);
+    lastTyping.current = 0;
     setText("");
     setFile(null);
     if (fileRef.current) fileRef.current.value = "";
@@ -435,111 +524,195 @@ export default function Chat({ token, user, onLogout, onUserUpdate }) {
     .map((memberId) => active?.participants.find((member) => id(member) === memberId)?.name)
     .filter(Boolean);
 
+  function conversationAvatar(conversation, participant) {
+    return conversation.isGroup
+      ? <span className="avatar group-avatar"><UsersRound size={22} /></span>
+      : <Avatar user={participant} />;
+  }
+
+  function renderConversation(conversation) {
+    const participant = conversation.participants.find((member) => id(member) !== userId);
+    const selected = activeId === id(conversation);
+    return (
+      <div key={conversation._id} className={"conversation-row" + (selected ? " selected" : "")}>
+        <button className="conversation" type="button" onClick={() => selectConversation(conversation)} aria-current={selected ? "true" : undefined}>
+          {conversationAvatar(conversation, participant)}
+          <div className="identity">
+            <div className="conversation-title"><strong>{title(conversation)}</strong><time>{timeLabel(conversation.lastMessage?.createdAt)}</time></div>
+            <small className="preview">{preview(conversation.lastMessage)}</small>
+          </div>
+        </button>
+        <button
+          className={"icon-button pin-button" + (conversation.isPinned ? " pinned" : "")}
+          type="button"
+          title={conversation.isPinned ? "Unpin conversation" : "Pin conversation"}
+          aria-label={(conversation.isPinned ? "Unpin " : "Pin ") + title(conversation)}
+          aria-pressed={Boolean(conversation.isPinned)}
+          disabled={pinBusy}
+          onClick={() => togglePin(conversation)}
+        >
+          {conversation.isPinned ? <PinOff size={16} /> : <Pin size={16} />}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className={"chat-app" + (active ? " has-chat" : "")}>
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">CS</span><strong>ChatSpace</strong></div>
-        <Profile user={user} token={token} connected={connected} onLogout={onLogout} onUserUpdate={onUserUpdate} />
-        {error && !active && <p className="error" role="alert">{error}</p>}
-        <form className="search" onSubmit={searchUsers}>
-          <input aria-label="Search users" placeholder="Name or @username" value={search} onChange={(e) => setSearch(e.target.value)} />
-          <button className="compact">Search</button>
-        </form>
-        {users.length > 0 && <div className="search-results">
-          {users.map((item) => <div className="search-result" key={item._id}>
-            <Avatar user={item} size="small-avatar" />
-            <div className="identity"><strong>{item.name}</strong><small>{item.username ? "@" + item.username : item.email}</small></div>
-            <button className="secondary compact" onClick={() => openPrivate(id(item))}>Chat</button>
-            <input type="checkbox" checked={members.includes(id(item))} onChange={() => toggleMember(id(item))} aria-label={"Add " + item.name + " to group"} />
-          </div>)}
-        </div>}
-        <details className="group-settings">
-          <summary>Create group {members.length ? "(" + members.length + ")" : ""}</summary>
-          <form onSubmit={createGroup}>
-            <small>Select at least two users from search results.</small>
-            <input aria-label="Group name" placeholder="Group name" value={groupName} onChange={(e) => setGroupName(e.target.value)} required maxLength={80} />
-            <button disabled={members.length < 2}>Create group</button>
-          </form>
-        </details>
-        <div className="section-header"><h2>Conversations</h2><button className="secondary compact" onClick={() => loadConversations().catch(showError)}>Refresh</button></div>
-        <div className="conversations">
-          {conversations.map((conversation) => {
-            const participant = conversation.participants.find((member) => id(member) !== userId);
-            return <button key={conversation._id} className={"conversation " + (activeId === id(conversation) ? "selected" : "")} onClick={() => selectConversation(conversation)}>
-              <Avatar user={conversation.isGroup ? { name: conversation.groupName } : participant} />
-              <div className="identity">
-                <strong>{title(conversation)}</strong>
-                {!conversation.isGroup && <small>{participant?.username ? "@" + participant.username : participant?.email}</small>}
-                <small className="preview">{preview(conversation.lastMessage)}</small>
-              </div>
-            </button>;
-          })}
+        <div className="sidebar-top">
+          <div className="brand">
+            <span className="brand-mark"><MessageCircleMore size={25} strokeWidth={2.35} /></span>
+            <strong>ChatSpace</strong>
+          </div>
+          <div className="connection" title={connected ? "Connected" : "Disconnected"}>
+            {connected ? <Wifi size={15} /> : <WifiOff size={15} />}
+            <span>{connected ? "Online" : "Offline"}</span>
+          </div>
         </div>
+        <div className="sidebar-tools">
+          <div className="section-header">
+            <h1>Messages</h1>
+            <div className="header-actions">
+              <button type="button" className="icon-button primary-icon" onClick={() => openPeople("private")} title="New chat" aria-label="New chat"><MessageSquarePlus size={20} /></button>
+              <button type="button" className="icon-button" onClick={() => openPeople("group")} title="New group" aria-label="New group"><UsersRound size={20} /></button>
+            </div>
+          </div>
+          <div className="chat-search">
+            <Search size={17} />
+            <input aria-label="Search conversations" placeholder="Search conversations" value={chatQuery} onChange={(e) => setChatQuery(e.target.value)} />
+            {chatQuery && <button className="icon-button clear-search" onClick={() => setChatQuery("")} title="Clear search" aria-label="Clear search"><X size={14} /></button>}
+          </div>
+          <div className="filter-tabs" aria-label="Conversation type">
+            {[["all", "All"], ["private", "Private"], ["groups", "Groups"]].map(([value, label]) =>
+              <button type="button" key={value} className={chatFilter === value ? "active" : ""} aria-pressed={chatFilter === value} onClick={() => setChatFilter(value)}>{label}</button>
+            )}
+          </div>
+          {error && !active && !dialogMode && <p className="error" role="alert">{error}</p>}
+        </div>
+
+        <div className="conversation-scroll">
+          <div className="list-heading"><span><Pin size={14} /> Pinned</span><span className="pin-count" title="Pinned chat limit">{pinCount}/{MAX_PINS}</span></div>
+          {pinned.length > 0 ? <div className="conversations">{pinned.map(renderConversation)}</div>
+            : <p className="list-empty">{pinCount ? "No matching pinned chats." : "Pin chats for quick access."}</p>}
+          <div className="list-heading recent-heading">
+            <span>Recent</span>
+            <button type="button" className="icon-button refresh-button" onClick={() => loadConversations().catch(showError)} title="Refresh conversations" aria-label="Refresh conversations"><RefreshCw size={14} /></button>
+          </div>
+          {recent.length ? <div className="conversations">{recent.map(renderConversation)}</div> :
+            <p className="list-empty">{conversations.length ? "No matching recent conversations." : "Start a conversation using New chat."}</p>}
+        </div>
+        <Profile user={user} token={token} connected={connected} onLogout={onLogout} onUserUpdate={onUserUpdate} />
       </aside>
 
       <main className="chat-panel">
         {active ? <>
           <header className="chat-header">
-            <button className="secondary mobile-back compact" onClick={backToList}>Back</button>
-            <Avatar user={active.isGroup ? { name: active.groupName } : other} />
-            <div className="identity">
+            <button type="button" className="icon-button mobile-back" onClick={backToList} aria-label="Back to conversations"><ArrowLeft size={22} /></button>
+            {conversationAvatar(active, other)}
+            <div className="identity chat-identity">
               <h2>{title(active)}</h2>
-              {!active.isGroup && <small>{other?.username ? "@" + other.username : other?.email}</small>}
-              <small className={otherPresence?.online && !active.isGroup ? "online" : ""}>
-                {active.isGroup ? active.participants.length + " members" :
-                  otherPresence?.online ? "Online" :
-                  otherPresence?.lastSeen ? "Last seen " + new Date(otherPresence.lastSeen).toLocaleString() : "Offline"}
-              </small>
+              <div className="chat-subtitle">
+                {!active.isGroup && other?.username && <span>@{other.username}</span>}
+                {!active.isGroup && other?.username && <span className="subtitle-divider">·</span>}
+                <span className={otherPresence?.online && !active.isGroup ? "online" : ""}>
+                  {active.isGroup ? active.participants.length + " members" :
+                    otherPresence?.online ? "Online" :
+                    otherPresence?.lastSeen ? "Last seen " + new Date(otherPresence.lastSeen).toLocaleString() : "Offline"}
+                </span>
+              </div>
             </div>
+            <button type="button" className={"icon-button header-pin" + (active.isPinned ? " pinned" : "")} disabled={pinBusy} onClick={() => togglePin(active)} title={active.isPinned ? "Unpin chat" : "Pin chat"} aria-label={active.isPinned ? "Unpin chat" : "Pin chat"} aria-pressed={Boolean(active.isPinned)}>
+              {active.isPinned ? <PinOff size={20} /> : <Pin size={20} />}
+            </button>
           </header>
-          {error && <p className="error error-banner" role="alert">{error}</p>}
+          {error && !dialogMode && <div className="error-banner" role="alert"><CircleAlert size={17} /><span>{error}</span><button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><X size={16} /></button></div>}
           <div className="messages" ref={listRef}>
-            {pagination[activeId]?.hasMore && <button className="secondary load-more" onClick={loadOlder} disabled={loadingOlder}>
-              {loadingOlder ? "Loading…" : "Load older messages"}
+            {pagination[activeId]?.hasMore && <button type="button" className="secondary load-more" onClick={loadOlder} disabled={loadingOlder}>
+              {loadingOlder ? "Loading…" : <><ChevronDown size={15} /> Load older messages</>}
             </button>}
-            {currentMessages.map((message) => {
+            {!currentMessages.length && <div className="conversation-start"><span className="empty-symbol"><MessageCircleMore size={26} /></span><h3>Start the conversation</h3><p>Send a message or share a file.</p></div>}
+            {currentMessages.map((message, index) => {
               const own = id(message.sender) === userId;
               const sender = active.participants.find((participant) => id(participant) === id(message.sender)) || message.sender;
-              return <article key={message._id} className={"message " + (own ? "own" : "received")}>
-                {active.isGroup && !own && <div className="message-sender">
-                  <Avatar user={sender} size="tiny-avatar" /><strong>{sender?.name}{sender?.username ? " · @" + sender.username : ""}</strong>
-                </div>}
-                {message.attachment && <Attachment message={message} token={token} />}
-                {message.content && <p>{message.content}</p>}
-                <div className="message-footer">
-                  <small>{new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small>
-                  {message.editedAt && <small>Edited</small>}
-                  {own && <small>{receipt(message)}</small>}
-                  {own && <button className="edit-button" onClick={() => startEdit(message)} disabled={sending || Boolean(pending)}>Edit</button>}
-                </div>
-              </article>;
+              const showDay = index === 0 || new Date(message.createdAt).toDateString() !== new Date(currentMessages[index - 1].createdAt).toDateString();
+              return <Fragment key={message._id}>
+                {showDay && <div className="day-separator"><span>{dayLabel(message.createdAt)}</span></div>}
+                <article className={"message " + (own ? "own" : "received")}>
+                  {active.isGroup && !own && <div className="message-sender">
+                    <Avatar user={sender} size="tiny-avatar" /><strong>{sender?.name}{sender?.username ? " · @" + sender.username : ""}</strong>
+                  </div>}
+                  {message.attachment && <Attachment message={message} token={token} />}
+                  {message.content && <p>{message.content}</p>}
+                  <div className="message-footer">
+                    <small>{new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small>
+                    {message.editedAt && <small>Edited</small>}
+                    {own && <small className="receipt">{receipt(message)}</small>}
+                    {own && <button type="button" className="edit-button" title="Edit message" aria-label="Edit message" onClick={() => startEdit(message)} disabled={sending || Boolean(pending)}><Pencil size={13} /></button>}
+                  </div>
+                </article>
+              </Fragment>;
             })}
             <div ref={bottomRef} />
           </div>
-          <div className="typing" aria-live="polite">{typingNames.length ? typingNames.join(", ") + " typing…" : ""}</div>
-          {editing && <div className="composer-notice">
-            <span>Editing {editing.attachment ? "media caption" : "message"}</span>
-            <button className="secondary compact" onClick={() => { setEditing(null); setText(""); }} disabled={sending}>Cancel</button>
-          </div>}
-          {file && <div className="composer-notice">
-            <span>{file.name}</span><button className="secondary compact" onClick={() => { setFile(null); if (fileRef.current) fileRef.current.value = ""; }}>Remove</button>
-          </div>}
-          {pending && !sending && <div className="composer-notice">
-            <span>Pending message — retry uses the same message ID.</span>
-            <button className="secondary compact" onClick={() => setPendingMessage(null)}>Cancel retry</button>
-          </div>}
-          <form className="composer" onSubmit={send}>
-            {!editing && <label className={"attach-control" + (pending || sending ? " disabled" : "")}>
-              Attach
-              <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" onChange={chooseFile} disabled={Boolean(pending) || sending} />
-            </label>}
-            <input aria-label="Message" placeholder={editing ? "Edit your message…" : file ? "Add a caption…" : "Write a message…"} value={text} onChange={changeText} maxLength={2000} disabled={Boolean(pending) || sending} />
-            <button disabled={!connected || sending || (!pending && !text.trim() && !file && !editing?.attachment)}>
-              {sending ? "Sending…" : editing ? "Save edit" : pending ? "Retry" : "Send"}
-            </button>
-          </form>
-        </> : <div className="empty-chat"><span className="brand-mark large">CS</span><h2>Choose a conversation</h2><p>Search by name or username to start chatting.</p></div>}
+          <div className="typing" aria-live="polite">{typingNames.length ? <><span className="typing-dots"><i/><i/><i/></span>{typingNames.join(", ")} typing…</> : ""}</div>
+          <div className="composer-shell">
+            {editing && <div className="composer-notice">
+              <Pencil size={19} /><span>Editing {editing.attachment ? "attachment caption" : "message"}</span>
+              <button type="button" className="icon-button" onClick={() => { setEditing(null); setText(""); }} disabled={sending} title="Cancel edit" aria-label="Cancel edit"><X size={18} /></button>
+            </div>}
+            {file && <div className="composer-notice">
+              <div className="file-icon"><FileIcon name={file.name} size={21} /></div><div className="identity"><strong>{file.name}</strong><small>{formatFileSize(file.size)}</small></div>
+              <button type="button" className="icon-button" onClick={() => { setFile(null); if (fileRef.current) fileRef.current.value = ""; }} title="Remove attachment" aria-label="Remove attachment"><X size={18} /></button>
+            </div>}
+            {pending && !sending && <div className="composer-notice">
+              <CircleAlert size={19} /><span>Message pending. Retry or cancel.</span>
+              <button type="button" className="secondary compact" onClick={() => setPendingMessage(null)}>Cancel retry</button>
+            </div>}
+            <form className="composer" onSubmit={send}>
+              {!editing && <label className={"attach-control icon-button" + (pending || sending ? " disabled" : "")} title="Attach file">
+                <Paperclip size={23} />
+                <input aria-label="Attach a file" ref={fileRef} type="file" onChange={chooseFile} disabled={Boolean(pending) || sending} />
+              </label>}
+              <textarea rows={1} aria-label="Message" placeholder={editing ? "Edit your message…" : file ? "Add a caption…" : "Write a message…"} value={text} onChange={changeText} maxLength={2000} disabled={Boolean(pending) || sending}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form.requestSubmit(); } }}
+              />
+              <button className="send-button" aria-label={editing ? "Save edit" : pending ? "Retry message" : "Send message"} disabled={!connected || sending || (!pending && !text.trim() && !file && !editing?.attachment)}>
+                {sending ? <LoaderCircle size={19} className="spin"/> : editing ? <Pencil size={19}/> : pending ? <RefreshCw size={19}/> : <Send size={19}/>}
+                <span>{sending ? "Sending" : editing ? "Save" : pending ? "Retry" : "Send"}</span>
+              </button>
+            </form>
+          </div>
+        </> : <div className="empty-chat">
+          <div className="welcome-illustration"><MessageCircleMore size={60} strokeWidth={1.55} /><span><MessageSquarePlus size={27} /></span></div>
+          <h2>Your conversations, in one place.</h2>
+          <p>Select a chat to continue, or start a new conversation.</p>
+          <button type="button" onClick={() => openPeople("private")}><MessageSquarePlus size={18} /> New chat</button>
+        </div>}
       </main>
+
+      {dialogMode && <Modal title={dialogMode === "group" ? "Create group" : "New conversation"} onClose={closePeople}>
+        <form className="people-search" onSubmit={searchUsers}>
+          <div className="chat-search"><Search size={17}/><input autoFocus aria-label="Search users" placeholder="Name, email or @username" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+          <button disabled={searchLoading || !search.trim()}>{searchLoading ? "Searching" : "Search"}</button>
+        </form>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="people-list">
+          {users.map((item) => <div className="search-result" key={item._id}>
+            <Avatar user={item} size="small-avatar" />
+            <div className="identity"><strong>{item.name}</strong><small>{item.username ? "@" + item.username : item.email}</small></div>
+            {dialogMode === "private" ? <button type="button" className="secondary compact" onClick={() => openPrivate(id(item))}>Chat</button> :
+              <label className="member-check"><input type="checkbox" checked={members.includes(id(item))} onChange={() => toggleMember(id(item))} aria-label={"Add " + item.name + " to group"} /><span>Select</span></label>}
+          </div>)}
+          {!users.length && <p className="list-empty">{searchPerformed ? "No users found." : "Search for a person to get started."}</p>}
+        </div>
+        {dialogMode === "group" && <form className="stacked-form group-form" onSubmit={createGroup}>
+          <label>Group name<input aria-label="Group name" placeholder="Enter group name" value={groupName} onChange={(e) => setGroupName(e.target.value)} required maxLength={80} /></label>
+          <small>{members.length} selected · Choose at least 2 other users.</small>
+          <button disabled={members.length < 2 || !groupName.trim()}><UsersRound size={17} /> Create group</button>
+        </form>}
+      </Modal>}
+      {pinNotice && <div className="toast" role="status"><Pin size={18}/><span>{pinNotice}</span><button className="icon-button" type="button" aria-label="Dismiss notification" onClick={() => setPinNotice("")}><X size={16}/></button></div>}
     </div>
   );
 }

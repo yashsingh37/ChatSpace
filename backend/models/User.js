@@ -8,6 +8,12 @@ const userSchema = new mongoose.Schema({
   avatar: { type: String, default: "" },
   avatarData: { type: Buffer, select: false },
   lastSeen: { type: Date, default: null },
+  pinnedConversations: {
+    type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Conversation" }],
+    default: [],
+    select: false,
+    validate: (pins) => pins.length <= 3,
+  },
 }, { timestamps: true });
 
 userSchema.index(

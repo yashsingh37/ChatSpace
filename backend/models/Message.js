@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 
 const attachmentSchema = new mongoose.Schema({
-  kind: { type: String, enum: ["image", "video"], required: true },
+  kind: { type: String, enum: ["image", "video", "file"], required: true },
   mimeType: { type: String, required: true },
   fileName: { type: String, required: true },
   size: { type: Number, required: true },

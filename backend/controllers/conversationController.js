@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const Conversation = require("../models/Conversation");
 const User = require("../models/User");
 const { userRooms } = require("../services/rooms");
+const { getPinnedIds, setPinned, markAndSort } = require("../services/pins");
 
 const participantFields = "name username email avatar lastSeen";
 const lastMessageFields = "content sender createdAt editedAt attachment";
@@ -44,5 +45,18 @@ exports.getConversations = async (req, res) => {
     .populate("participants", participantFields)
     .populate("lastMessage", lastMessageFields)
     .sort({ updatedAt: -1 }).lean();
-  res.json(conversations);
+  const pins = await getPinnedIds(req.user.userId);
+  res.json(markAndSort(conversations, pins));
+};
+
+
+exports.updatePin = async (req, res) => {
+  const userId = String(req.user.userId);
+  const pinnedConversations = await setPinned(
+    userId, req.params.conversationId, req.body?.pinned
+  );
+  req.app.get("io")?.to("user:" + userId).emit("conversationUpdated", {
+    conversationId: req.params.conversationId,
+  });
+  res.json({ pinnedConversations });
 };

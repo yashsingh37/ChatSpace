@@ -51,13 +51,21 @@ exports.getMedia = async (req, res) => {
   await findConversation(String(message.conversationId), req.user.userId);
   const document = await Message.findById(message._id).select("attachmentData attachment");
   if (!document?.attachmentData?.length) return res.sendStatus(404);
-  const allowed = ["image/webp", "video/mp4", "video/webm"];
-  if (!allowed.includes(document.attachment.mimeType)) return res.sendStatus(404);
+  const attachment = document.attachment;
+  const inline = (
+    (attachment.kind === "image" && attachment.mimeType === "image/webp") ||
+    (attachment.kind === "video" && ["video/mp4", "video/webm"].includes(attachment.mimeType))
+  );
   res.set({
-    "Content-Type": document.attachment.mimeType,
+    "Content-Type": inline ? attachment.mimeType : "application/octet-stream",
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "private, no-store",
-    "Content-Disposition": "inline",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
   });
+  if (inline) res.set("Content-Disposition", "inline");
+  else {
+    res.attachment(attachment.fileName || "attachment");
+    res.set("Content-Type", "application/octet-stream");
+  }
   res.send(Buffer.from(document.attachmentData));
 };
